@@ -10,7 +10,6 @@ def inspect_dataset():
     # Kiểm tra file
     if not os.path.exists(DATA_PATH):
         print("Khong tim thay file du lieu!")
-        print("Hay dat energydata_complete.csv vao data/raw/")
         return
 
     # Đọc dữ liệu
