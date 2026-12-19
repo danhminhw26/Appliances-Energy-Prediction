@@ -24,39 +24,47 @@ class GradientDescent:
             raise ValueError("Training data contains NaN or infinite values")
 
         m = X.shape[0]
+        model.predict(X)
+
+        # Precompute the quadratic loss terms so each epoch operates on the
+        # feature covariance matrix instead of rescanning every training row.
+        feature_mean = np.mean(X, axis=0)
+        gram = np.empty((X.shape[1] + 1, X.shape[1] + 1), dtype=np.float64)
+        gram[:-1, :-1] = (X.T @ X) / m
+        gram[:-1, -1] = feature_mean
+        gram[-1, :-1] = feature_mean
+        gram[-1, -1] = 1.0
+        cross = np.empty((X.shape[1] + 1, 1), dtype=np.float64)
+        cross[:-1] = (X.T @ y) / m
+        cross[-1, 0] = np.mean(y)
+        target_square_mean = float(np.mean(y ** 2))
+        params = np.vstack((model.weights, [[model.bias]]))
+
         self.loss_history = []
 
         for epoch in range(self.epochs):
-            # 1. Tính giá trị dự đoán
-            y_pred = model.predict(X)
-
-            # 2. Tính sai số
-            error = y_pred - y
-
-            # 3. Tính gradient của weights
-            dw = (2 / m) * np.dot(X.T, error)
-
-            # 4. Tính gradient của bias
-            db = (2 / m) * np.sum(error)
-            if not np.isfinite(dw).all() or not np.isfinite(db):
+            gradient = 2 * (gram @ params - cross)
+            if not np.isfinite(gradient).all():
                 raise FloatingPointError(
                     "Gradient became non-finite: use a smaller learning_rate"
                 )
 
-            # 5. Cập nhật weights
-            model.weights -= self.learning_rate * dw
-
-            # 6. Cập nhật bias
-            model.bias -= self.learning_rate * db
+            params -= self.learning_rate * gradient
+            model.weights = params[:-1]
+            model.bias = float(params[-1, 0])
             if not np.isfinite(model.weights).all() or not np.isfinite(model.bias):
                 raise FloatingPointError(
                     "Gradient Descent diverged: use a smaller learning_rate"
                 )
 
-            # 7. Tính loss sau khi cập nhật
-            y_pred_new = model.predict(X)
-
-            loss = model.compute_loss(y, y_pred_new)
+            loss = (
+                params.T @ gram @ params
+                - 2 * params.T @ cross
+                + target_square_mean
+            ).item()
+            if not np.isfinite(loss):
+                raise FloatingPointError("Loss became non-finite")
+            loss = max(loss, 0.0)
 
             self.loss_history.append(loss)
 

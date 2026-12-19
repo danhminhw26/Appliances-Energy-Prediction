@@ -353,18 +353,28 @@ OUTDOOR_FEATURES = {
 
 
 @st.cache_data(show_spinner="Đang tải dữ liệu gốc...")
-def load_raw_data(path: Path) -> pd.DataFrame:
+def load_raw_data(path: Path, modified_at: int, file_size: int) -> pd.DataFrame:
     data = pd.read_csv(path)
     if "date" in data.columns:
         data["date"] = pd.to_datetime(data["date"], errors="coerce")
-    return data
+        data["Appliances"] = pd.to_numeric(data["Appliances"], errors="coerce")
+        data = data.dropna(subset=["date", "Appliances"]).sort_values(
+            "date", kind="stable"
+        )
+    return data.reset_index(drop=True)
 
 
 @st.cache_resource(
     show_spinner="Đang huấn luyện mô hình Batch Gradient Descent...",
     max_entries=20,
 )
-def train_model(path: Path, learning_rate: float, epochs: int):
+def train_model(
+    path: Path,
+    modified_at: int,
+    file_size: int,
+    learning_rate: float,
+    epochs: int,
+):
     if learning_rate <= 0:
         raise ValueError("Learning Rate phải lớn hơn 0.")
     if epochs <= 0:
@@ -372,8 +382,10 @@ def train_model(path: Path, learning_rate: float, epochs: int):
 
     (
         X_train,
+        X_validation,
         X_test,
         y_train,
+        y_validation,
         y_test,
         scaler_X,
         scaler_y,
@@ -388,20 +400,32 @@ def train_model(path: Path, learning_rate: float, epochs: int):
     pred_test = scaler_y.inverse_transform(pred_test_scaled).ravel()
     y_test_original = scaler_y.inverse_transform(y_test).ravel()
 
+    pred_validation_scaled = model.predict(X_validation)
+    pred_validation = scaler_y.inverse_transform(pred_validation_scaled).ravel()
+    y_validation_original = scaler_y.inverse_transform(y_validation).ravel()
+
     pred_train_scaled = model.predict(X_train)
     pred_train = scaler_y.inverse_transform(pred_train_scaled).ravel()
     y_train_original = scaler_y.inverse_transform(y_train).ravel()
 
+    baseline_value = float(y_train_original.mean())
+    baseline_test = np.full_like(y_test_original, baseline_value)
     mse_test = mean_squared_error(y_test_original, pred_test)
-    baseline_pred = np.full_like(y_test_original, y_train_original.mean())
+    baseline_mse = mean_squared_error(y_test_original, baseline_test)
 
     metrics = {
         "MAE": mean_absolute_error(y_test_original, pred_test),
         "MSE": mse_test,
         "RMSE": float(np.sqrt(mse_test)),
         "R² Test": r2_score(y_test_original, pred_test),
+        "R² Validation": r2_score(y_validation_original, pred_validation),
+        "MAE Validation": mean_absolute_error(
+            y_validation_original, pred_validation
+        ),
         "R² Train": r2_score(y_train_original, pred_train),
-        "R² Baseline": r2_score(y_test_original, baseline_pred),
+        "R² Baseline": r2_score(y_test_original, baseline_test),
+        "MAE Baseline": mean_absolute_error(y_test_original, baseline_test),
+        "RMSE Baseline": float(np.sqrt(baseline_mse)),
     }
 
     return (
@@ -414,6 +438,7 @@ def train_model(path: Path, learning_rate: float, epochs: int):
         pred_test,
         y_test_original,
         len(X_train),
+        len(X_validation),
         len(X_test),
     )
 
@@ -450,7 +475,10 @@ if not DATA_PATH.exists():
 # --- Sidebar ---
 with st.sidebar:
     st.markdown("### ⚙️ Cấu hình huấn luyện")
-    st.caption("Chỉnh `Learning Rate` hoặc `Epoch` để quan sát độ hội tụ và chỉ số R².")
+    st.caption(
+        "Dùng R² validation để thử siêu tham số. Tập test là giai đoạn cuối "
+        "và chỉ nên dùng để đánh giá sau cùng."
+    )
 
     if "lr" not in st.session_state:
         st.session_state.lr = 0.01
@@ -503,7 +531,8 @@ with st.sidebar:
         """
     )
 
-raw_df = load_raw_data(DATA_PATH)
+data_stat = DATA_PATH.stat()
+raw_df = load_raw_data(DATA_PATH, data_stat.st_mtime_ns, data_stat.st_size)
 try:
     (
         model,
@@ -515,8 +544,15 @@ try:
         pred_test,
         y_test_original,
         n_train,
+        n_validation,
         n_test,
-    ) = train_model(DATA_PATH, st.session_state.lr, st.session_state.epochs)
+    ) = train_model(
+        DATA_PATH,
+        data_stat.st_mtime_ns,
+        data_stat.st_size,
+        st.session_state.lr,
+        st.session_state.epochs,
+    )
 except (FloatingPointError, ValueError) as exc:
     st.error(f"Huấn luyện mô hình thất bại: {exc}")
     st.stop()
@@ -548,9 +584,25 @@ overview_tab, prediction_tab, evaluation_tab = st.tabs(
 with overview_tab:
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Tổng số bản ghi", f"{len(raw_df):,}", border=True)
-    k2.metric("Đặc trưng gốc", len(feature_names), border=True)
-    k3.metric("Train / Test", f"{n_train:,} / {n_test:,}", border=True)
+    k2.metric("Đặc trưng đầu vào", len(feature_names), border=True)
+    k3.metric(
+        "Train / Validation / Test",
+        f"{n_train:,} / {n_validation:,} / {n_test:,}",
+        border=True,
+    )
     k4.metric("R² trên tập Test", f"{metrics['R² Test']:.4f}", border=True)
+    st.caption(
+        "Chia theo thời gian: "
+        f"train đến {raw_df['date'].iloc[n_train - 1]:%d/%m/%Y}, "
+        f"validation đến {raw_df['date'].iloc[n_train + n_validation - 1]:%d/%m/%Y}, "
+        f"test từ {raw_df['date'].iloc[n_train + n_validation]:%d/%m/%Y}. "
+        "Chỉ dùng validation để chọn siêu tham số; giữ test làm đánh giá cuối."
+    )
+    st.caption(
+        f"Pipeline mở rộng {len(feature_names)} biến đầu vào thành "
+        f"{model.weights.shape[0]} đặc trưng bậc hai. "
+        "Các bộ chuẩn hóa chỉ được fit trên tập train."
+    )
 
     st.markdown("<br>", unsafe_allow_html=True)
 
@@ -642,6 +694,12 @@ with overview_tab:
 with prediction_tab:
     st.markdown("### Thiết lập thông số đầu vào")
     st.caption("Chọn nhanh một kịch bản mẫu hoặc tự điều chỉnh từng thông số trong phạm vi dữ liệu gốc.")
+    if metrics["MAE"] > metrics["MAE Baseline"]:
+        st.warning(
+            "Trên tập test, MAE của mô hình cao hơn baseline dự đoán bằng trung bình "
+            "tập train. Hãy xem dự đoán ở đây như minh họa học thuật, chưa nên dùng "
+            "làm ước lượng vận hành."
+        )
 
     base_features = [c for c in raw_df.columns if c not in ["date", "Appliances", "rv1", "rv2"]]
     indoor_features = [c for c in base_features if c not in OUTDOOR_FEATURES]
@@ -752,7 +810,9 @@ with prediction_tab:
             input_scaled = scaler_X.transform(input_df.to_numpy())
             prediction_scaled = model.predict(input_scaled)
             prediction_wh = float(scaler_y.inverse_transform(prediction_scaled)[0, 0])
-            level_text = classify_consumption(prediction_wh, raw_df)
+            level_text = classify_consumption(
+                prediction_wh, raw_df.iloc[:n_train]
+            )
 
             st.markdown(
                 f"""
@@ -773,7 +833,11 @@ with prediction_tab:
                 m2.metric("Giá trị dự đoán", f"{prediction_wh:,.2f} Wh")
                 m3.metric("Chênh lệch (Dự đoán − Thực)", f"{diff_wh:+,.2f} Wh")
 
-            st.caption("Ước lượng từ mô hình hồi quy tuyến tính huấn luyện trên dữ liệu lịch sử, không phải số đo công tơ trực tiếp.")
+            st.caption(
+                "Đây là ước lượng tại cùng thời điểm từ các giá trị cảm biến bạn nhập, "
+                "không phải dự báo tương lai nếu chưa biết trước thời tiết/cảm biến "
+                "và không phải số đo công tơ trực tiếp."
+            )
 
 # ==============================================================================
 # TAB 3: ĐÁNH GIÁ MÔ HÌNH
@@ -786,17 +850,28 @@ with evaluation_tab:
     m_cols[2].metric("MSE", f"{metrics['MSE']:,.1f}")
     m_cols[3].metric("R² Test", f"{metrics['R² Test']:.4f}")
 
-    st.markdown("### Đối chiếu Train / Test / Baseline")
+    st.markdown("### Đối chiếu Train / Validation / Test / Baseline")
     b_cols = st.columns(3)
     b_cols[0].metric("R² Train", f"{metrics['R² Train']:.4f}")
-    b_cols[1].metric("R² Test", f"{metrics['R² Test']:.4f}")
-    b_cols[2].metric("R² Baseline (Mean)", f"{metrics['R² Baseline']:.4f}")
+    b_cols[1].metric("R² Validation", f"{metrics['R² Validation']:.4f}")
+    b_cols[2].metric("R² Test", f"{metrics['R² Test']:.4f}")
+    st.caption(
+        f"Validation: MAE {metrics['MAE Validation']:.2f} Wh, "
+        f"R² {metrics['R² Validation']:.4f}."
+    )
+    st.caption(
+        f"Baseline trung bình train — MAE: {metrics['MAE Baseline']:.2f} Wh, "
+        f"RMSE: {metrics['RMSE Baseline']:.2f} Wh, "
+        f"R²: {metrics['R² Baseline']:.4f}. "
+        "Đối chiếu MAE/RMSE với baseline để biết mô hình có cải thiện sai số thực tế không."
+    )
 
     if metrics["R² Test"] < 0:
         st.warning(
-            "R² Test đang âm — nghĩa là dự đoán hiện tại kém hơn việc lấy giá trị trung bình của tập huấn luyện. "
-            "Nguyên nhân thường gặp ở Gradient Descent là `learning_rate` quá lớn gây dao động hoặc chưa đủ epoch hội tụ, "
-            "hoặc đặc tính phi tuyến mạnh của dữ liệu tiêu thụ điện thiết bị. Đây là điểm phân tích rất giá trị cho phần hạn chế & cải tiến của đồ án."
+            "R² Test âm nghĩa là sai số bình phương của mô hình lớn hơn khi luôn dự đoán "
+            "trung bình của chính tập test. Hãy đối chiếu thêm baseline tính từ trung "
+            "bình tập train; chênh lệch validation-test lớn có thể cho thấy quan hệ "
+            "giữa cảm biến và mức tiêu thụ thay đổi theo thời gian."
         )
     elif metrics["R² Test"] <= metrics["R² Baseline"] + 0.01:
         st.info(

@@ -15,8 +15,10 @@ data_path = PROJECT_ROOT / "data" /'raw'/ "energydata_complete.csv"
 # 2. Tiền xử lý dữ liệu
 (
     X_train,
+    X_validation,
     X_test,
     y_train,
+    y_validation,
     y_test,
     scaler_X,
     scaler_y,
@@ -50,11 +52,8 @@ model = optimizer.train(
 # 6. In kết quả
 print("\nHuan luyen hoan tat!")
 
-print("Weights:")
-print(model.weights)
-
-print("Bias:")
-print(model.bias)
+print("Số trọng số:", model.weights.shape[0])
+print("Bias:", model.bias)
 
 print("Loss cuoi cung:")
 print(optimizer.loss_history[-1])
@@ -76,6 +75,8 @@ y_pred_test_scaled = model.predict(X_test)
 # Đưa giá trị dự đoán và giá trị thực về thang đo ban đầu
 y_pred_test = scaler_y.inverse_transform(y_pred_test_scaled)
 y_test_original = scaler_y.inverse_transform(y_test)
+y_pred_validation = scaler_y.inverse_transform(model.predict(X_validation))
+y_validation_original = scaler_y.inverse_transform(y_validation)
 
 # Tính các chỉ số đánh giá
 mae = mean_absolute_error(
@@ -102,6 +103,14 @@ print(f"MAE  : {mae:.4f}")
 print(f"MSE  : {mse:.4f}")
 print(f"RMSE : {rmse:.4f}")
 print(f"R2   : {r2:.4f}")
+print(
+    f"MAE Validation: "
+    f"{mean_absolute_error(y_validation_original, y_pred_validation):.4f}"
+)
+print(
+    f"R2 Validation : "
+    f"{r2_score(y_validation_original, y_pred_validation):.4f}"
+)
 
 
 # import matplotlib.pyplot as plt
@@ -166,6 +175,10 @@ print("\n========== PHAN TICH MO HINH ==========")
 print(f"R2 Train    : {r2_train:.4f}")
 print(f"R2 Test     : {r2:.4f}")
 print(f"R2 Baseline : {r2_baseline:.4f}")
+print(
+    f"MAE Baseline: "
+    f"{mean_absolute_error(y_test_original, y_pred_baseline):.4f}"
+)
 
 print(f"Mean Train Appliances: {np.mean(y_train_original):.4f}")
 print(f"Mean Test Appliances : {np.mean(y_test_original):.4f}")
